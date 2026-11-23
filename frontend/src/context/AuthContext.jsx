@@ -8,24 +8,57 @@ async function getAccount(session) {
   const user = session?.user;
   if (!user) return anonymousAccount;
 
-  const { data: profile, error } = await supabase
-    .from('profiles')
-    .select('role, full_name, studio_name, requested_role')
-    .eq('id', user.id)
-    .maybeSingle();
+  let profile = null;
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('role, full_name, studio_name, requested_role')
+      .eq('id', user.id)
+      .maybeSingle();
 
-  if (error) throw new Error(`Unable to load your KalaSetu profile: ${error.message}`);
-  if (!profile) throw new Error('No KalaSetu profile is linked to this account.');
+    if (!error && data) {
+      profile = data;
+    }
+  } catch (err) {
+    console.warn('Direct profile query notice:', err.message);
+  }
+
+  // If profile is missing (e.g. database trigger didn't fire), self-heal via backend sync
+  if (!profile && session?.access_token) {
+    try {
+      const configuredApiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').trim().replace(/\/+$/, '');
+      const baseApi = /\/api$/i.test(configuredApiUrl) ? configuredApiUrl : `${configuredApiUrl}/api`;
+      const res = await fetch(`${baseApi}/artisans/sync-profile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        }
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.profile) {
+          profile = json.profile;
+        }
+      }
+    } catch (syncErr) {
+      console.warn('Profile sync fallback notice:', syncErr.message);
+    }
+  }
+
+  const metaRole = user.user_metadata?.role || (user.user_metadata?.requested_role === 'artisan' ? 'artisan' : 'buyer');
+  const resolvedRole = profile?.role || metaRole;
+  const resolvedRequestedRole = profile?.requested_role || user.user_metadata?.requested_role || 'buyer';
 
   return {
     id: user.id,
     email: user.email || null,
-    fullName: profile.full_name || user.user_metadata?.full_name || null,
-    studioName: profile.studio_name || user.user_metadata?.studio_name || null,
-    requestedRole: profile.requested_role || 'buyer',
+    fullName: profile?.full_name || user.user_metadata?.full_name || null,
+    studioName: profile?.studio_name || user.user_metadata?.studio_name || null,
+    requestedRole: resolvedRequestedRole,
     phone: user.phone || user.user_metadata?.phone || null,
     createdAt: user.created_at || null,
-    role: profile.role,
+    role: resolvedRole,
     isAuthenticated: true
   };
 }

@@ -89,11 +89,31 @@ export default function Login({ role: requestedRole }) {
       throw new Error('Your name and studio or artisan name are required to complete registration.');
     }
 
-    const { error } = await supabase.rpc('register_artisan_account', {
-      p_full_name: fullNameValue,
-      p_studio_name: studioNameValue
-    });
-    if (error) throw error;
+    let rpcWorked = false;
+    try {
+      const { error } = await supabase.rpc('register_artisan_account', {
+        p_full_name: fullNameValue,
+        p_studio_name: studioNameValue
+      });
+      if (!error) {
+        rpcWorked = true;
+      } else {
+        console.warn('Database RPC registration warning, falling back to backend API:', error.message);
+      }
+    } catch (rpcErr) {
+      console.warn('Database RPC registration call error, falling back to backend API:', rpcErr.message);
+    }
+
+    if (!rpcWorked) {
+      const activeSession = session || (await supabase.auth.getSession()).data?.session;
+      if (!activeSession?.access_token) {
+        throw new Error('No active session was found. Please sign in to complete registration.');
+      }
+      await api.registerArtisan({
+        full_name: fullNameValue,
+        studio_name: studioNameValue
+      });
+    }
 
     const account = await refreshAuth(session);
     if (!account.isAuthenticated || account.role !== 'artisan') {

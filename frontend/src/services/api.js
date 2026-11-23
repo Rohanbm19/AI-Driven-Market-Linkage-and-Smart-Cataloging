@@ -1,4 +1,4 @@
-﻿
+
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient.js';
 
 const configuredApiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api')
@@ -242,31 +242,58 @@ async function currentUser() {
 async function requireArtisan() {
   const user = await currentUser();
 
-  const { data: profile, error } = await supabase
+  let { data: profile, error } = await supabase
     .from('profiles')
     .select('role, studio_name, full_name')
     .eq('id', user.id)
-    .single();
+    .maybeSingle();
 
-  if (error) throw error;
+  if (error) {
+    console.warn(`Profile lookup error: ${error.message}`);
+  }
 
-  if (profile.role !== 'artisan') {
+  if (!profile || profile.role !== 'artisan') {
+    // Check if user requested artisan role; attempt sync via backend before failing
+    if (user.user_metadata?.requested_role === 'artisan' || user.user_metadata?.role === 'artisan') {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          const res = await fetch(`${API_BASE_URL}/artisans/sync-profile`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${session.access_token}`
+            }
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.profile?.role === 'artisan') {
+              return user;
+            }
+          }
+        }
+      } catch (syncErr) {
+        console.warn('requireArtisan sync attempt notice:', syncErr.message);
+      }
+    }
     throw new Error('Artisan access is required.');
   }
 
-  const { error: studioError } = await supabase
-    .from('artisans')
-    .upsert({
-      id: user.id,
-      name: profile.studio_name || profile.full_name || 'My Studio',
-      craft: '',
-      region: ''
-    }, {
-      onConflict: 'id',
-      ignoreDuplicates: true
-    });
-
-  if (studioError) throw studioError;
+  try {
+    await supabase
+      .from('artisans')
+      .upsert({
+        id: user.id,
+        name: profile.studio_name || profile.full_name || 'My Studio',
+        craft: '',
+        region: ''
+      }, {
+        onConflict: 'id',
+        ignoreDuplicates: true
+      });
+  } catch (studioErr) {
+    console.warn('Artisan studio profile check notice:', studioErr.message);
+  }
 
   return user;
 }
@@ -677,6 +704,43 @@ export const api = {
       savedInSupabase: result.savedInSupabase,
       supabaseError: result.dbError || null
     };
+  },
+
+  async registerArtisan(payload) {
+    const { data: { session } } = await supabase.auth.getSession();
+    const token = session?.access_token;
+    if (!token) throw new Error('Sign in required.');
+
+    const response = await fetch(`${API_BASE_URL}/artisans/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const result = await readResponse(response);
+    if (!result.success) {
+      throw new Error(result.error || 'Failed to complete artisan registration.');
+    }
+    return result;
+  },
+
+  async syncProfile() {
+    const { data: { session } } = await supabase.auth.getSession();
+    const token = session?.access_token;
+    if (!token) return null;
+
+    const response = await fetch(`${API_BASE_URL}/artisans/sync-profile`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      }
+    });
+
+    return await readResponse(response);
   },
 
   // ==========================================

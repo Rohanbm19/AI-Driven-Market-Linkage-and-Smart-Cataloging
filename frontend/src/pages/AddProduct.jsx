@@ -1,4 +1,4 @@
-﻿
+
 import React, { useState, useRef, useEffect } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -102,7 +102,15 @@ export default function AddProduct() {
   const [submitting, setSubmitting] = useState(false);
   const [saveStatus, setSaveStatus] = useState(null);
   const [formErr, setFormErr] = useState(null);
+  const [existingProduct, setExistingProduct] = useState(null);
   const [loadingExisting, setLoadingExisting] = useState(isEditMode);
+
+  const isNotOwner = Boolean(
+    isEditMode &&
+    existingProduct?.artisan_id &&
+    userId &&
+    existingProduct.artisan_id !== userId
+  );
 
   const supabaseConnected = isSupabaseConfigured();
 
@@ -445,13 +453,26 @@ export default function AddProduct() {
 
     async function loadItem() {
       setLoadingExisting(true);
+      setFormErr(null);
 
       try {
         // Always load the original source product.
         // Do not load a translated copy when editing.
         const item = await api.getProductById(id, 'en');
 
-        if (isMounted && item) {
+        if (!item || item.error) {
+          throw new Error(item?.error || 'Product not found.');
+        }
+
+        if (isMounted) {
+          setExistingProduct(item);
+
+          if (userId && item.artisan_id && item.artisan_id !== userId) {
+            setFormErr({
+              raw: 'You do not have permission to edit this listing because it belongs to another artisan.'
+            });
+          }
+
           setTitle(item.title || '');
           setCraftCategory(
             cf.categories?.[item.category] || item.category || ''
@@ -504,10 +525,19 @@ export default function AddProduct() {
       isMounted = false;
     };
 
-    // Intentionally depend only on id.
+    // Intentionally depend only on id and userId.
     // Changing the interface language must not reload the form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, userId]);
+
+  useEffect(() => {
+    if (!isEditMode || !existingProduct || !userId) return;
+    if (existingProduct.artisan_id && existingProduct.artisan_id !== userId) {
+      setFormErr({
+        raw: 'You do not have permission to edit this listing because it belongs to another artisan.'
+      });
+    }
+  }, [isEditMode, existingProduct, userId]);
 
   // IMAGE UPLOAD
   const handleFileChange = async (event) => {
@@ -800,6 +830,9 @@ export default function AddProduct() {
       let response;
 
       if (isEditMode) {
+        if (isNotOwner) {
+          throw new Error('You do not have permission to edit this listing.');
+        }
         response = await api.updateProduct(id, productPayload);
       } else {
         response = await api.createProduct(productPayload);
@@ -1691,7 +1724,7 @@ export default function AddProduct() {
               <div className="publish-btns-group">
                 <button
                   type="submit"
-                  disabled={submitting || loadingAi}
+                  disabled={submitting || loadingAi || isNotOwner || loadingExisting}
                   className="btn btn-publish"
                 >
                   {submitting ? (
@@ -1734,7 +1767,7 @@ export default function AddProduct() {
                     type="button"
                     onClick={handleDelete}
                     className="btn btn-danger-delete"
-                    disabled={submitting}
+                    disabled={submitting || isNotOwner || loadingExisting}
                   >
                     <Trash2 size={16} />
                     <span>{a.deleteBtn}</span>

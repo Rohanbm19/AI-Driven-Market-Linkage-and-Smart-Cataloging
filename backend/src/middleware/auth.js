@@ -1,4 +1,4 @@
-﻿import { createClient } from '@supabase/supabase-js';
+import { createClient } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../config/supabase.js';
 
 export async function requireAuth(req, res, next) {
@@ -49,7 +49,7 @@ export async function requireArtisan(req, res, next) {
   try {
     const { data: profile, error } = await req.db
       .from('profiles')
-      .select('role')
+      .select('role, studio_name, full_name')
       .eq('id', req.user.id)
       .maybeSingle();
 
@@ -58,11 +58,51 @@ export async function requireArtisan(req, res, next) {
       return res.status(500).json({ error: 'Unable to verify KalaSetu role.' });
     }
 
+    const isArtisanRequested = req.user.user_metadata?.requested_role === 'artisan'
+      || req.user.user_metadata?.role === 'artisan';
+
     if (!profile) {
+      if (isArtisanRequested) {
+        const fullName = (req.user.user_metadata?.full_name || '').trim();
+        const studioName = (req.user.user_metadata?.studio_name || fullName || 'My Studio').trim();
+
+        await supabase.from('profiles').upsert({
+          id: req.user.id,
+          role: 'artisan',
+          requested_role: 'artisan',
+          full_name: fullName,
+          studio_name: studioName
+        });
+
+        await supabase.from('artisans').upsert({
+          id: req.user.id,
+          name: studioName,
+          craft: '',
+          region: ''
+        }, { onConflict: 'id', ignoreDuplicates: true });
+
+        return next();
+      }
       return res.status(404).json({ error: 'No KalaSetu profile is linked to this account.' });
     }
 
     if (profile.role !== 'artisan') {
+      if (isArtisanRequested) {
+        await supabase
+          .from('profiles')
+          .update({ role: 'artisan', requested_role: 'artisan' })
+          .eq('id', req.user.id);
+
+        const studioName = (profile.studio_name || profile.full_name || req.user.user_metadata?.studio_name || 'My Studio').trim();
+        await supabase.from('artisans').upsert({
+          id: req.user.id,
+          name: studioName,
+          craft: '',
+          region: ''
+        }, { onConflict: 'id', ignoreDuplicates: true });
+
+        return next();
+      }
       return res.status(403).json({ error: 'Artisan access required.' });
     }
 

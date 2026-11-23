@@ -1,4 +1,4 @@
-﻿import { protectArtisanWrites } from '../middleware/auth.js';
+import { protectArtisanWrites } from '../middleware/auth.js';
 
 import express from 'express';
 import {
@@ -275,10 +275,49 @@ router.post('/', async (req, res) => {
 router.put('/:id', async (req, res) => {
   try {
     const { translations, ...updates } = req.body;
-    delete updates.id; delete updates.artisan_id;
-    const { data, error } = await req.db.from('products').update(updates)
-      .eq('id', req.params.id).eq('artisan_id', req.user.id).select().single();
-    if (error) return res.status(400).json({ error: error.message });
+    delete updates.id;
+    delete updates.artisan_id;
+
+    if (!isSupabaseConfigured()) {
+      return res.status(503).json({ error: 'Database service is unavailable.' });
+    }
+
+    // 1. Verify existence and ownership
+    const { data: existing, error: checkError } = await supabase
+      .from('products')
+      .select('id, artisan_id')
+      .eq('id', req.params.id)
+      .maybeSingle();
+
+    if (checkError) {
+      return res.status(400).json({ error: checkError.message });
+    }
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Product not found.' });
+    }
+
+    if (existing.artisan_id !== req.user.id) {
+      return res.status(403).json({ error: 'You do not have permission to edit this product.' });
+    }
+
+    // 2. Perform the update enforcing artisan ownership
+    const { data, error } = await supabase
+      .from('products')
+      .update(updates)
+      .eq('id', req.params.id)
+      .eq('artisan_id', req.user.id)
+      .select()
+      .maybeSingle();
+
+    if (error) {
+      return res.status(400).json({ error: error.message });
+    }
+
+    if (!data) {
+      return res.status(404).json({ error: 'Product not found or update not permitted.' });
+    }
+
     await clearProductTranslationCache(req.params.id);
 
     if (translations) {
@@ -301,13 +340,54 @@ router.put('/:id', async (req, res) => {
       savedInSupabase: true,
       translationsSaved: Boolean(translations)
     });
-  } catch (error) { return res.status(500).json({ error: error.message }); }
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 });
+
 router.delete('/:id', async (req, res) => {
-  const { data, error } = await req.db.from('products').delete()
-    .eq('id', req.params.id).eq('artisan_id', req.user.id).select('id').single();
-  if (error) return res.status(400).json({ error: error.message });
-  return res.json({ success: true, deletedId: data.id, deletedInSupabase: true });
+  try {
+    if (!isSupabaseConfigured()) {
+      return res.status(503).json({ error: 'Database service is unavailable.' });
+    }
+
+    // 1. Verify existence and ownership
+    const { data: existing, error: checkError } = await supabase
+      .from('products')
+      .select('id, artisan_id')
+      .eq('id', req.params.id)
+      .maybeSingle();
+
+    if (checkError) {
+      return res.status(400).json({ error: checkError.message });
+    }
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Product not found.' });
+    }
+
+    if (existing.artisan_id !== req.user.id) {
+      return res.status(403).json({ error: 'You do not have permission to delete this product.' });
+    }
+
+    // 2. Perform delete enforcing artisan ownership
+    const { data, error } = await supabase
+      .from('products')
+      .delete()
+      .eq('id', req.params.id)
+      .eq('artisan_id', req.user.id)
+      .select('id')
+      .maybeSingle();
+
+    if (error) {
+      return res.status(400).json({ error: error.message });
+    }
+
+    await clearProductTranslationCache(req.params.id);
+    return res.json({ success: true, deletedId: data.id, deletedInSupabase: true });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
 });
 export default router;
 
